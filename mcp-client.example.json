@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "audit-knowledge": {
+      "command": "D:/audit_agent/.venv/Scripts/python.exe",
+      "args": [
+        "D:/audit_agent/mcp_knowledge_server.py",
+        "--registry",
+        "D:/audit_agent/tag.txt"
+      ]
+    }
+  }
+}

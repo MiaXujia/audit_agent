@@ -1,0 +1,33 @@
+model_list:
+  - model_name: audit-qwen
+    litellm_params:
+      model: os.environ/AUDIT_UPSTREAM_MODEL
+      api_base: os.environ/DASHSCOPE_COMPAT_BASE_URL
+      api_key: os.environ/DASHSCOPE_API_KEY
+      max_retries: 0
+      max_parallel_requests: os.environ/AUDIT_GATEWAY_MAX_PARALLEL
+      rpm: os.environ/AUDIT_GATEWAY_RPM
+      tpm: os.environ/AUDIT_GATEWAY_TPM
+    model_info:
+      id: audit-primary
+
+router_settings:
+  optional_pre_call_checks: [enforce_model_rate_limits]
+  disable_cooldowns: true
+  num_retries: 2
+  timeout: 30
+  retry_policy:
+    DefaultRetries: 0
+    AuthenticationErrorRetries: 0
+    BadRequestErrorRetries: 0
+    TimeoutErrorRetries: 2
+    RateLimitErrorRetries: 2
+    InternalServerErrorRetries: 2
+    ServiceUnavailableErrorRetries: 2
+
+litellm_settings:
+  callbacks: gateway.logging_callbacks.audit_logger
+  turn_off_message_logging: true
+
+general_settings:
+  master_key: os.environ/AUDIT_LLM_API_KEY
