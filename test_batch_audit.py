@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from batch_audit import run_batch, validate_audit_result
+from scripts.smoke_gateway import dimension_fixture
 
 
 class BatchAuditTests(unittest.TestCase):
@@ -17,9 +18,12 @@ class BatchAuditTests(unittest.TestCase):
             return {
                 "主控Agent": {"总体结果": {"是否触犯": "是" if redline else "否"}},
                 "子Agent结果": {} if redline else {
-                    "服务流程Agent": {"总体结果": {"得分": "20/20"}},
-                    "专业服务Agent": {"总体结果": {"得分": "40/40"}},
-                    "沟通规范Agent": {"总体结果": {"得分": "20/40"}},
+                    "服务流程Agent": dimension_fixture('service'),
+                    "专业服务Agent": dimension_fixture('professional'),
+                    "沟通规范Agent": {
+                        '规范用语':{'得分':'5/25'},'接入时效':{'得分':'5/5'},
+                        '沟通回复时效':{'得分':'5/5'},'转接规范':{'得分':'5/5'},
+                        '总体结果':{'得分':'20/40'}},
                 },
                 "最终汇总": {"总分": "0/100" if redline else "80/100"},
             }

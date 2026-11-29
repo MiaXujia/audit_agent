@@ -73,7 +73,7 @@ def main() -> None:
         yaml.safe_dump(resolved_config(config_path), stream)
         resolved_path = Path(stream.name)
     try:
-        run_server(["--config", str(resolved_path), "--host", "127.0.0.1", "--port", str(args.port)])
+        run_server(["--config", str(resolved_path), "--host", "127.0.0.1", "--port", str(args.port), "--num_workers", "1"])
     finally:
         resolved_path.unlink(missing_ok=True)
 

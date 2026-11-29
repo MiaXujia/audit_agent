@@ -40,6 +40,7 @@ class SmokeUpstream(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.requests_seen.append({
             "keys": list(body),
+            "response_format": body.get('response_format'),
             "audit_headers": [k for k in self.headers if k.lower().startswith("x-audit-")],
         })
         messages = body["messages"]
@@ -62,11 +63,11 @@ class SmokeUpstream(BaseHTTPRequestHandler):
         elif "严重错误红线" in prompt:
             message["content"] = json.dumps({"总体结果": {"是否触犯": "否", "结论": "正常对话"}}, ensure_ascii=False)
         elif "`专业服务`" in prompt:
-            message["content"] = json.dumps({"总体结果": {"得分": "40/40"}}, ensure_ascii=False)
+            message["content"] = json.dumps(dimension_fixture('professional'), ensure_ascii=False)
         elif "`沟通规范`" in prompt:
-            message["content"] = json.dumps({"总体结果": {"得分": "40/40"}}, ensure_ascii=False)
+            message["content"] = json.dumps(dimension_fixture('communication'), ensure_ascii=False)
         elif '"服务流程"' in prompt or "`服务流程`" in prompt:
-            message["content"] = json.dumps({"总体结果": {"得分": "20/20"}}, ensure_ascii=False)
+            message["content"] = json.dumps(dimension_fixture('service'), ensure_ascii=False)
         payload = {
             "id": "chatcmpl-" + uuid4().hex,
             "object": "chat.completion", "created": int(time.time()), "model": body["model"],
@@ -81,6 +82,16 @@ class SmokeUpstream(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
+def dimension_fixture(name):
+    items={
+        'service':{'热情迎接':5,'完整回复':10,'礼貌送客':5},
+        'professional':{'分析问题并解答':30,'服务意识':10},
+        'communication':{'规范用语':25,'接入时效':5,'沟通回复时效':5,'转接规范':5},
+    }[name]
+    return {**{key:{'得分':f'{score}/{score}','结论':'开发样例'} for key,score in items.items()},
+            '总体结果':{'得分':f'{sum(items.values())}/{sum(items.values())}'}}
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -88,7 +99,7 @@ def free_port() -> int:
 
 
 @contextmanager
-def offline_gateway(output: Path, *, handler=SmokeUpstream, router_settings=None, model_params=None):
+def offline_gateway(output: Path, *, handler=SmokeUpstream, router_settings=None, model_params=None, general_settings=None):
     import yaml
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -109,6 +120,7 @@ def offline_gateway(output: Path, *, handler=SmokeUpstream, router_settings=None
     config["model_list"][0]["litellm_params"].update(model_params or {})
     config["model_list"][0]["model_info"] = {"id": "audit-smoke-primary"}
     config["router_settings"].update(router_settings or {})
+    config["general_settings"].update(general_settings or {})
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     previous_env = {key: os.environ.get(key) for key in (
         "AUDIT_LLM_BASE_URL", "AUDIT_LLM_API_KEY", "AUDIT_LLM_MODEL", "AUDIT_GATEWAY_LOG", "NO_PROXY", "PYTHONUTF8",

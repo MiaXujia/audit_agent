@@ -5,3 +5,4 @@ results/
 .venv/
 gateway/logs/
 gateway/.resolved-*.yaml
+data/

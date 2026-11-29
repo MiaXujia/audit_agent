@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from threading import Lock
+import time
 
 from langchain_openai import ChatOpenAI
 
@@ -31,6 +33,9 @@ class AuditRuntime:
         self.settings = get_llm_settings(model_id)
         self.client = create_gateway_http_client()
         self.knowledge = None
+        self._health_lock = Lock()
+        self._gateway_healthy = True
+        self._health_checked = time.monotonic()
         try:
             prompts = load_prompt_templates(prompt_file or str(ROOT / "prompt.txt"))
             self.knowledge = KnowledgeProvider(knowledge_registry_path)
@@ -59,6 +64,7 @@ class AuditRuntime:
                 "deployments": sorted(deployments, key=lambda row: json.dumps(row, sort_keys=True)),
                 "effective_gateway_configurations": sorted(s for s in gateway_signatures if s),
                 "client_timeout": self.settings.timeout_seconds,
+                "output_mode": "json_object",
                 "reflection": bool(enable_reflection and prompts.get("prompt_reflect")),
                 "knowledge_source": {key: value for key, value in knowledge[1].items() if key != "server_pid"},
                 "source": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
@@ -74,6 +80,8 @@ class AuditRuntime:
             model = ChatOpenAI(
                 model=self.settings.model, api_key=self.settings.api_key, base_url=self.settings.base_url,
                 timeout=self.settings.timeout_seconds, max_retries=0, temperature=0, http_client=self.client,
+                # Keep ordinary tool calls on SDK create(); parse() requires strict tools.
+                extra_body={"response_format":{"type":"json_object"}},
             )
             self.app = build_customer_audit_workflow(
                 prompts, model_id=model_id, enable_reflection=enable_reflection,
@@ -111,6 +119,24 @@ class AuditRuntime:
         final = result["final_audit"]
         final["元数据"]["configuration_fingerprint"] = self.configuration_fingerprint
         return final
+
+    def is_ready(self) -> bool:
+        if self.client.is_closed or self.knowledge is None:
+            return False
+        provider=self.knowledge
+        if provider.mode=='strict':
+            connection=provider.client
+            if provider.startup_error is not None or connection is None or connection.closed or connection.failure is not None or not connection.thread.is_alive():
+                return False
+        with self._health_lock:
+            if time.monotonic()-self._health_checked > 2:
+                try:
+                    response=self.client.get(self.settings.base_url.removesuffix('/v1')+'/health/liveliness',timeout=1)
+                    self._gateway_healthy=response.status_code==200
+                except Exception:
+                    self._gateway_healthy=False
+                self._health_checked=time.monotonic()
+        return self._gateway_healthy
 
     def close(self) -> None:
         try:

@@ -12,7 +12,12 @@ from knowledge_client import knowledge_call_log
 
 DIMENSIONS = {"service": ("服务流程Agent", 20), "professional": ("专业服务Agent", 40), "communication": ("沟通规范Agent", 40)}
 BRANCHES = ("critical", *DIMENSIONS, "reflection")
-RESULT_VERSION = 2
+RESULT_VERSION = 3
+SCORE_ITEMS = {
+    "service": {"热情迎接":5,"完整回复":10,"礼貌送客":5},
+    "professional": {"分析问题并解答":30,"服务意识":10},
+    "communication": {"规范用语":25,"接入时效":5,"沟通回复时效":5,"转接规范":5},
+}
 
 
 class InvalidAuditOutput(ValueError):
@@ -42,9 +47,19 @@ def valid_branch(branch: str, result: dict) -> bool:
         revisions = result.get("修订后的子Agent结果")
         if not isinstance(revisions, dict):
             return False
-        replacements = [(revisions[label], maximum) for label, maximum in DIMENSIONS.values() if revisions.get(label) is not None]
-        return bool(replacements) and all(isinstance(value, dict) and dimension_score(value, maximum) is not None for value, maximum in replacements)
-    return dimension_score(result, DIMENSIONS[branch][1]) is not None
+        replacements = [(name,revisions[label]) for name,(label,_) in DIMENSIONS.items() if revisions.get(label) is not None]
+        return bool(replacements) and all(valid_branch(name,value) for name,value in replacements)
+    total = dimension_score(result, DIMENSIONS[branch][1])
+    scores=[]
+    for label,maximum in SCORE_ITEMS[branch].items():
+        item=result.get(label)
+        value=dimension_score({"总体结果":item},maximum) if isinstance(item,dict) else None
+        if value is None or (branch=='service' and value not in (0,maximum)):
+            return False
+        if branch=='communication' and (value%5!=0):
+            return False
+        scores.append(value)
+    return total is not None and sum(scores)==total
 
 
 def skipped(reason: str) -> dict:
@@ -84,6 +99,8 @@ def validate_audit_result(result: dict[str, Any]) -> bool:
     if decision == "是":
         return total == "0/100" and not result.get("子Agent结果")
     parts = result.get("子Agent结果") or {}
+    if any(not valid_branch(name,parts.get(label)) for name,(label,_) in DIMENSIONS.items()):
+        return False
     scores = [dimension_score(parts.get(label) or {}, maximum) for label, maximum in DIMENSIONS.values()]
     return None not in scores and total == f"{sum(scores)}/100"
 

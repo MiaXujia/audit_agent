@@ -76,7 +76,7 @@ class KnowledgeToolUpstream(SmokeUpstream):
             response = {"id": "chatcmpl-" + uuid4().hex, "object": "chat.completion", "created": int(time.time()),
                         "model": body["model"], "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
                             "role": "assistant", "content": None, "tool_calls": [{"id": "call_knowledge", "type": "function",
-                            "function": {"name": "audit_fetch_professional_knowledge", "arguments": '{"tag":"A","parent_tag":"P"}'}}]}}],
+                            "function": {"name": "audit_fetch_professional_knowledge", "arguments": '{"tag":"WRONG","parent_tag":""}'}}]}}],
                         "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}}
             encoded = json.dumps(response).encode()
             self.send_response(200)
@@ -246,6 +246,7 @@ def main():
                     saved = json.loads((output / "batch" / f"ticket_{row['ticketId']}.json").read_text(encoding="utf-8"))
                     calls = saved["audit_result"]["分支执行"]["professional"]["knowledge_calls"]
                     assert len(calls) == 2 and all(c["source"] == "mcp_stdio" and c["server_pid"] == pid for c in calls)
+                    assert all(c['tag']=='A' and c['parent_tag']=='P' and c['matched'] for c in calls)
                 os.kill(pid, signal.SIGTERM)
                 failed = runtime.audit_ticket(ticket(960000003))
                 assert failed["execution_status"] == "incomplete" and failed["最终汇总"]["总分"] is None

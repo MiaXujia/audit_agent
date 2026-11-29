@@ -31,3 +31,6 @@ litellm_settings:
 
 general_settings:
   master_key: os.environ/AUDIT_LLM_API_KEY
+  max_in_flight_requests_per_worker: 4
+  max_queued_requests_per_worker: 8
+  admission_queue_timeout_seconds: 15

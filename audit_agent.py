@@ -27,6 +27,7 @@ import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, TypedDict
@@ -38,7 +39,9 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 
 from audit_llm import gateway_http_client, get_llm_settings
-from audit_execution import DIMENSIONS, execute_branch, merge_execution, skipped
+from audit_execution import DIMENSIONS, execute_branch, merge_execution, skipped, valid_branch
+
+_professional_context = ContextVar("audit_professional_ticket", default=None)
 
 
 _TOOL_USAGE_HINT = (
@@ -262,7 +265,11 @@ def _last_ai_text(messages: List[Any]) -> str:
 def _run_react_agent(
     app: Any, user_prompt: str, *, state: "AuditState", branch: str
 ) -> Tuple[str, List[Dict[str, Any]]]:
-    out = app.invoke({"messages": [HumanMessage(content=user_prompt)]}, config={"recursion_limit": 16})
+    token = _professional_context.set((state.get("professional_tag", "无额外标签"), state.get("parent_tag", "")))
+    try:
+        out = app.invoke({"messages": [HumanMessage(content=user_prompt)]}, config={"recursion_limit": 16})
+    finally:
+        _professional_context.reset(token)
     msgs = list(out.get("messages", []))
     raw = _last_ai_text(msgs)
     trace = _tool_trace_from_messages(msgs)
@@ -283,6 +290,7 @@ class AuditState(TypedDict, total=False):
     role_source: str
     professional_tag: str
     parent_tag: str
+    professional_knowledge: str
     ticket_id: Any
     tool_preflight: Dict[str, Any]
     critical_raw: str
@@ -315,7 +323,7 @@ def _apply_reflection_subagent_results(
     prof_d: Dict[str, Any] = prof if isinstance(prof, dict) else {}
     comm_d: Dict[str, Any] = comm if isinstance(comm, dict) else {}
     ref = state.get("reflection_parsed")
-    if not isinstance(ref, dict):
+    if not isinstance(ref, dict) or not valid_branch("reflection", ref):
         return svc_d, prof_d, comm_d, False
     if str(ref.get("反思结论", "")).strip() != "需修订":
         return svc_d, prof_d, comm_d, False
@@ -373,13 +381,18 @@ def build_customer_audit_workflow(
         temperature=0,
         timeout=settings.timeout_seconds,
         max_retries=0,
+        extra_body={"response_format":{"type":"json_object"}},
         http_client=gateway_http_client(),
     )
 
     _knowledge_fetcher, _knowledge_source_meta = knowledge_access
 
-    def audit_fetch_professional_knowledge(tag: str, parent_tag: str = "") -> str:
-        """按标签拉取专业服务补充规则（与 prompts 注入同源，供 ReAct 二次检索）。"""
+    def audit_fetch_professional_knowledge(tag: str = "", parent_tag: str = "") -> str:
+        """查询当前工单的专业规则。系统自动使用当前工单标签，参数可省略。"""
+        context = _professional_context.get()
+        if context is None:
+            raise RuntimeError("知识工具必须在当前工单上下文中执行")
+        tag, parent_tag = context
         result = _knowledge_fetcher(tag, parent_tag)
         return json.dumps(
             {"tag": tag, "parent_tag": parent_tag, "补充规则正文": result["rule_text"]},
@@ -458,9 +471,12 @@ def build_customer_audit_workflow(
         svc_base = prompts["prompt_service"].replace("{context}", dialogue)
         svc_prompt = _inject_preflight(svc_base, state) + _TOOL_USAGE_HINT
 
+        professional_knowledge={}
+
         def prof_prompt():
             knowledge_result = _knowledge_fetcher(tag, parent)
             knowledge_text = knowledge_result["rule_text"]
+            professional_knowledge['text']=knowledge_text
             prof_tpl = prompts["prompt_profeional"]
             prof_base = (prof_tpl.replace("{context}", dialogue)
                 .replace("{tag_label}", tag).replace("{knowledge}", knowledge_text)
@@ -485,6 +501,7 @@ def build_customer_audit_workflow(
                 results[key] = record
 
         update = {"branch_results": {**state.get("branch_results", {}), **results}}
+        update['professional_knowledge']=professional_knowledge.get('text','')
         for name, record in results.items():
             update[f"{name}_raw"] = record["raw"]
             update[f"{name}_parsed"] = record["result"] or {}
@@ -507,6 +524,11 @@ def build_customer_audit_workflow(
             .replace("{service_result}", json.dumps(svc, ensure_ascii=False))
             .replace("{professional_result}", json.dumps(prof, ensure_ascii=False))
             .replace("{communication_result}", json.dumps(comm, ensure_ascii=False))
+        )
+        user_prompt += "\n\n## 必须遵循的原评分标准（对话另以上文为准）\n" + "\n\n".join(
+            prompts[key].replace("{context}", "见上文对话").replace("{tag_label}", state.get("professional_tag", ""))
+            .replace("{knowledge}", state.get('professional_knowledge','')).replace("{tag}", state.get('professional_knowledge',''))
+            for key in ("prompt_service", "prompt_profeional", "prompt_commucation")
         )
         def invoke():
             resp = model.invoke([HumanMessage(content=user_prompt)])

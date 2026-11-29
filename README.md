@@ -224,4 +224,66 @@ TPM 使用已观测用量作后续调用检查：单个请求或多个在途请�
 
 阶段 C 已完成本地验收，完整 100 条真实回归的启动、执行和结果查看命令见 [阶段 D 测试操作说明](docs/stage-d-testing.md)。该回归由使用者手动执行，会产生模型费用。
 
+首轮 100 条真实回归已完成，程序完成 84 条。并发拒绝、工具规则匹配和反思评分约束的证据及处理建议见 [阶段 D 分析报告](docs/stage-d-report.md)。
+
+第二轮完成 83 条，模型请求最终 HTTP 错误为零、规则查询全部匹配，但 17 条工单输出格式无效。内部限流等待和反思消耗分析见 [第二轮回归报告](docs/stage-d-v2-report.md)。
+
+对外提供审核接口的单体部署设计、两层并发治理、任务恢复和架构图见 [单体部署与并发治理方案](docs/monolith-deployment-plan.md)；该文档为待实施方案。
+
 详细方案见 [项目迭代方案](docs/audit-agent-iteration-plan.md)。`learn.py`、`mcp_serve.py` 为历史学习示例，不属于阶段 A 的网关接入主链路。
+
+## 8. 简单单体任务 API
+
+已实现 FastAPI + SQLite 持久化队列。一个业务进程共用两个审核执行者、一个 runtime 和 MCP 会话。LiteLLM 固定一个 worker，默认同时处理四个请求、等待八个、排队超时十五秒。API 和网关是不同进程。
+
+更新项目依赖后，先在终端一启动网关：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+.\gateway\.venv\Scripts\python.exe -m gateway.start
+```
+
+终端二设置独立的审核 API 凭据并启动：
+
+```powershell
+$env:AUDIT_SERVICE_API_KEY = 'replace-with-your-independent-long-key'
+.\.venv\Scripts\python.exe -m audit_api
+```
+
+也可以将该凭据写入本地 `.env`，不要使用网关管理密钥作为对外凭据。默认监听 `127.0.0.1:8000`，任务保存在 `data/audit-jobs.sqlite3`。生产部署在入口配置 HTTPS、请求大小/速率限制和进程管理；启动入口固定单 worker，不使用 reload，不再启动另一套调度进程处理相同数据库。
+
+终端三查看就绪状态，不调用真实模型：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health/ready
+```
+
+下面是实际提交示例，使用当前 `.env` 的上游模型，会产生 API 费用。这里只给出命令，验收脚本不执行真实调用。
+
+```powershell
+$headers = @{
+  Authorization = 'Bearer replace-with-your-independent-long-key'
+  'Idempotency-Key' = 'dev-ticket-001'
+}
+$ticketBody = @{
+  ticketId = 990000001
+  tag = '账户-登录异常'
+  parentTag = '账户安全'
+  messages = "end-user: 无法登录，怎么办？`nagent: 您好，请提供具体报错信息，我帮您排查。"
+} | ConvertTo-Json
+$job = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/audit-jobs -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($ticketBody))
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/audit-jobs/$($job.job_id)" -Headers $headers
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/audit-jobs/$($job.job_id)/result" -Headers $headers
+```
+
+首次接收返回 202 和 job_id；相同幂等键、相同输入返回原任务，不再次执行；相同键不同输入返回 409。等待任务默认最多二十条，满时返回 503 与 Retry-After。GET 查询不会调用模型。`task_status=finished` 只表示执行结束，还要看 `audit_status` 是否 completed；未完成审核不会生成正常总分。
+
+重启保留已完成结果，同版本等待任务可恢复；旧 running 标记 interrupted，结果未知，不自动重跑。改了程序、规则或模型配置，旧排队任务也不会静默按新版本执行。API 目前支持一个受信任调用方，其稳定身份由 `AUDIT_SERVICE_CALLER_ID` 指定（默认 `default`）；更换 API 密钥时保持该 ID 不变，历史结果与幂等记录仍可用。第一版没有多用户登录系统，审核执行者仅允许配置为一或二。
+
+免费本地功能验收：
+
+```powershell
+.\.venv\Scripts\python.exe scripts/check_monolith.py
+```
+
+脚本启动独立端口上的真实 LiteLLM/MCP，模型用本机模拟服务，检查过载、并发、幂等、持久化、恢复和正常审核。报告写入 `results/monolith/<本次标识>/report.json`。实现与边界见 [简单单体验收记录](docs/simple-monolith-report.md)。
